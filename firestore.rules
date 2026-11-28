@@ -1,0 +1,629 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------- GLOBAL PRIMITIVES ----------
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        (request.auth.token.email_verified == true && request.auth.token.email == 'alman.siddiqui.805@gmail.com') ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || data[key] == null || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptionalNumber(data, key) {
+      return !(key in data) || data[key] == null || data[key] is number;
+    }
+
+    function isOptionalTimestamp(data, key) {
+      return !(key in data) || data[key] == null || data[key] is timestamp;
+    }
+
+    // ---------- ENTITY VALIDATORS ----------
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'role', 'isSuspended', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'role', 'isSuspended', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 120 &&
+        data.role in ['passenger', 'driver'] &&
+        data.isSuspended is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPrivateInfo(data) {
+      return data.keys().hasAll(['email', 'phone', 'cnicNumber', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['email', 'phone', 'cnicNumber', 'createdAt', 'updatedAt']) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.phone is string && data.phone.size() <= 40 &&
+        data.cnicNumber is string && data.cnicNumber.size() <= 40 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRecord(data) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'createdAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidDriver(data) {
+      return data.keys().hasAll([
+        'userId', 'displayName', 'motorcycleModel', 'motorcycleRegistration',
+        'licenseNumber', 'verificationStatus', 'availabilityStatus',
+        'currentLatitude', 'currentLongitude', 'isDemo', 'createdAt', 'updatedAt'
+      ]) &&
+        data.keys().hasOnly([
+          'userId', 'displayName', 'motorcycleModel', 'motorcycleRegistration',
+          'licenseNumber', 'verificationStatus', 'availabilityStatus',
+          'currentLatitude', 'currentLongitude', 'isDemo', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.userId) &&
+        data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 120 &&
+        data.motorcycleModel is string && data.motorcycleModel.size() >= 2 && data.motorcycleModel.size() <= 120 &&
+        data.motorcycleRegistration is string && data.motorcycleRegistration.size() >= 3 && data.motorcycleRegistration.size() <= 40 &&
+        data.licenseNumber is string && data.licenseNumber.size() >= 4 && data.licenseNumber.size() <= 60 &&
+        data.verificationStatus in ['pending', 'approved', 'rejected'] &&
+        data.availabilityStatus in ['offline', 'online', 'busy'] &&
+        data.currentLatitude is number && data.currentLatitude >= -90 && data.currentLatitude <= 90 &&
+        data.currentLongitude is number && data.currentLongitude >= -180 && data.currentLongitude <= 180 &&
+        data.isDemo is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPricingSettings(data) {
+      return data.keys().hasAll([
+        'base_fare', 'per_km_rate', 'per_minute_rate', 'minimum_fare',
+        'maximum_fare', 'search_radius_km', 'gemini_model', 'updatedAt'
+      ]) &&
+        data.keys().hasOnly([
+          'base_fare', 'per_km_rate', 'per_minute_rate', 'minimum_fare',
+          'maximum_fare', 'search_radius_km', 'gemini_model', 'updatedAt'
+        ]) &&
+        data.base_fare is number && data.base_fare >= 0 &&
+        data.per_km_rate is number && data.per_km_rate >= 1 &&
+        data.per_minute_rate is number && data.per_minute_rate >= 0 &&
+        data.minimum_fare is number && data.minimum_fare >= 10 &&
+        data.maximum_fare is number && data.maximum_fare >= 100 &&
+        data.search_radius_km is number && data.search_radius_km >= 1 &&
+        data.gemini_model is string && data.gemini_model.size() >= 2 && data.gemini_model.size() <= 120 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidRide(data) {
+      return data.keys().hasAll([
+        'passengerId', 'passengerName', 'pickupAddress', 'destinationAddress',
+        'pickupLatitude', 'pickupLongitude', 'destinationLatitude', 'destinationLongitude',
+        'distanceKm', 'estimatedDurationMinutes', 'baselineFare',
+        'paymentMethod', 'paymentStatus', 'rideStatus', 'isDemoRide', 'createdAt', 'updatedAt'
+      ]) &&
+        data.keys().hasOnly([
+          'passengerId', 'passengerName', 'driverId', 'driverName', 'driverVehicle', 'driverPlate',
+          'pickupAddress', 'destinationAddress',
+          'pickupLatitude', 'pickupLongitude', 'destinationLatitude', 'destinationLongitude',
+          'distanceKm', 'estimatedDurationMinutes', 'baselineFare',
+          'aiRecommendedFare', 'aiMinFare', 'aiMaxFare', 'aiReasoning', 'aiConfidence',
+          'agreedFare', 'paymentMethod', 'paymentStatus', 'rideStatus',
+          'driverLatitude', 'driverLongitude', 'cancellationReason',
+          'isDemoRide', 'ratingValue', 'ratingReview', 'createdAt', 'updatedAt', 'completedAt'
+        ]) &&
+        isValidId(data.passengerId) &&
+        data.passengerName is string && data.passengerName.size() >= 1 && data.passengerName.size() <= 120 &&
+        isOptionalString(data, 'driverId', 128) &&
+        isOptionalString(data, 'driverName', 120) &&
+        isOptionalString(data, 'driverVehicle', 120) &&
+        isOptionalString(data, 'driverPlate', 40) &&
+        data.pickupAddress is string && data.pickupAddress.size() >= 2 && data.pickupAddress.size() <= 300 &&
+        data.destinationAddress is string && data.destinationAddress.size() >= 2 && data.destinationAddress.size() <= 300 &&
+        data.pickupLatitude is number && data.pickupLatitude >= -90 && data.pickupLatitude <= 90 &&
+        data.pickupLongitude is number && data.pickupLongitude >= -180 && data.pickupLongitude <= 180 &&
+        data.destinationLatitude is number && data.destinationLatitude >= -90 && data.destinationLatitude <= 90 &&
+        data.destinationLongitude is number && data.destinationLongitude >= -180 && data.destinationLongitude <= 180 &&
+        data.distanceKm is number && data.distanceKm > 0 && data.distanceKm <= 500 &&
+        data.estimatedDurationMinutes is number && data.estimatedDurationMinutes > 0 &&
+        data.baselineFare is number && data.baselineFare > 0 &&
+        isOptionalNumber(data, 'aiRecommendedFare') &&
+        isOptionalNumber(data, 'aiMinFare') &&
+        isOptionalNumber(data, 'aiMaxFare') &&
+        isOptionalString(data, 'aiReasoning', 800) &&
+        (!( 'aiConfidence' in data ) || data.aiConfidence == null || data.aiConfidence in ['high', 'medium', 'low']) &&
+        isOptionalNumber(data, 'agreedFare') &&
+        data.paymentMethod in ['cash', 'jazzcash_sim', 'easypaisa_sim', 'card_sim'] &&
+        data.paymentStatus in ['unpaid', 'pending', 'paid'] &&
+        data.rideStatus in ['requested', 'searching_driver', 'driver_assigned', 'driver_arriving', 'in_progress', 'completed', 'cancelled'] &&
+        isOptionalNumber(data, 'driverLatitude') &&
+        isOptionalNumber(data, 'driverLongitude') &&
+        isOptionalString(data, 'cancellationReason', 300) &&
+        data.isDemoRide is bool &&
+        isOptionalNumber(data, 'ratingValue') &&
+        isOptionalString(data, 'ratingReview', 500) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        isOptionalTimestamp(data, 'completedAt');
+    }
+
+    function isValidFareOffer(data) {
+      return data.keys().hasAll([
+        'rideId', 'senderId', 'senderName', 'senderRole',
+        'offeredAmount', 'offerStatus', 'isDemoOffer', 'createdAt', 'updatedAt'
+      ]) &&
+        data.keys().hasOnly([
+          'rideId', 'senderId', 'senderName', 'senderRole',
+          'offeredAmount', 'offerStatus', 'driverVehicle', 'driverPlate',
+          'isDemoOffer', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.rideId) &&
+        isValidId(data.senderId) &&
+        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 120 &&
+        data.senderRole in ['passenger', 'driver'] &&
+        data.offeredAmount is number && data.offeredAmount >= 10 && data.offeredAmount <= 50000 &&
+        data.offerStatus in ['pending', 'accepted', 'rejected', 'expired'] &&
+        isOptionalString(data, 'driverVehicle', 120) &&
+        isOptionalString(data, 'driverPlate', 40) &&
+        data.isDemoOffer is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPayment(data) {
+      return data.keys().hasAll([
+        'rideId', 'passengerId', 'driverId', 'amount',
+        'paymentMethod', 'paymentStatus', 'transactionReference', 'createdAt'
+      ]) &&
+        data.keys().hasOnly([
+          'rideId', 'passengerId', 'driverId', 'amount',
+          'paymentMethod', 'paymentStatus', 'transactionReference', 'createdAt'
+        ]) &&
+        isValidId(data.rideId) &&
+        isValidId(data.passengerId) &&
+        isValidId(data.driverId) &&
+        data.amount is number && data.amount > 0 &&
+        data.paymentMethod in ['cash', 'jazzcash_sim', 'easypaisa_sim', 'card_sim'] &&
+        data.paymentStatus in ['pending', 'completed', 'failed'] &&
+        data.transactionReference is string && data.transactionReference.size() >= 3 && data.transactionReference.size() <= 80 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidRating(data) {
+      return data.keys().hasAll([
+        'rideId', 'passengerId', 'passengerName', 'driverId', 'driverName',
+        'rating', 'review', 'createdAt'
+      ]) &&
+        data.keys().hasOnly([
+          'rideId', 'passengerId', 'passengerName', 'driverId', 'driverName',
+          'rating', 'review', 'createdAt'
+        ]) &&
+        isValidId(data.rideId) &&
+        isValidId(data.passengerId) &&
+        data.passengerName is string && data.passengerName.size() >= 1 && data.passengerName.size() <= 120 &&
+        isValidId(data.driverId) &&
+        data.driverName is string && data.driverName.size() >= 1 && data.driverName.size() <= 120 &&
+        data.rating is number && data.rating >= 1 && data.rating <= 5 &&
+        data.review is string && data.review.size() <= 500 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll([
+        'userId', 'senderId', 'title', 'message', 'isRead', 'createdAt', 'updatedAt'
+      ]) &&
+        data.keys().hasOnly([
+          'userId', 'senderId', 'rideId', 'title', 'message', 'isRead', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.userId) &&
+        isValidId(data.senderId) &&
+        isOptionalString(data, 'rideId', 128) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
+        data.message is string && data.message.size() >= 1 && data.message.size() <= 500 &&
+        data.isRead is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidContactMessage(data) {
+      return data.keys().hasAll(['name', 'email', 'subject', 'message', 'createdAt']) &&
+        data.keys().hasOnly(['name', 'email', 'subject', 'message', 'createdAt']) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 120 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.subject is string && data.subject.size() >= 2 && data.subject.size() <= 160 &&
+        data.message is string && data.message.size() >= 5 && data.message.size() <= 2000 &&
+        data.createdAt is timestamp;
+    }
+
+    // ---------- COLLECTION RULES ----------
+
+    // Connection check document (startup check)
+    match /test/{docId} {
+      allow get: if isValidId(docId) && docId == 'connection';
+    }
+
+    // Trusted Admin Role Registry
+    match /admins/{adminId} {
+      allow get, list: if isAdmin();
+      allow create: if isAdmin() && isValidId(adminId) && isValidAdminRecord(incoming()) && incoming().createdAt == request.time;
+      allow update, delete: if isAdmin() && isValidId(adminId);
+    }
+
+    // Non-PII User Profiles + Split Private PII Subcollection
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isSignedIn() &&
+        isValidId(userId) &&
+        request.auth.uid == userId &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().role in ['passenger', 'driver'] &&
+        incoming().isSuspended == false &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isSignedIn() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            request.auth.uid == userId &&
+            incoming().role == existing().role &&
+            incoming().isSuspended == existing().isSuspended &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+          )
+        );
+
+      match /private/{docId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(docId) && (request.auth.uid == userId || isAdmin());
+        allow list: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+        allow create: if isSignedIn() &&
+          isValidId(userId) &&
+          isValidId(docId) &&
+          docId == 'info' &&
+          request.auth.uid == userId &&
+          isValidPrivateInfo(incoming()) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isSignedIn() &&
+          isValidId(userId) &&
+          isValidId(docId) &&
+          docId == 'info' &&
+          isValidPrivateInfo(incoming()) &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            isAdmin() || (
+              request.auth.uid == userId &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['phone', 'cnicNumber', 'email', 'updatedAt'])
+            )
+          );
+      }
+    }
+
+    // Motorcycle Driver Cards (non-PII dispatch metadata)
+    match /drivers/{driverId} {
+      allow get: if isSignedIn() && isValidId(driverId);
+      allow list: if isSignedIn() && (
+        isAdmin() ||
+        resource.data.userId == request.auth.uid ||
+        (resource.data.verificationStatus == 'approved' && resource.data.availabilityStatus == 'online')
+      );
+      allow create: if isSignedIn() &&
+        isValidId(driverId) &&
+        isValidDriver(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            driverId == request.auth.uid &&
+            incoming().userId == request.auth.uid &&
+            incoming().verificationStatus == 'pending' &&
+            incoming().availabilityStatus == 'offline' &&
+            incoming().isDemo == false
+          )
+        );
+      allow update: if isSignedIn() &&
+        isValidId(driverId) &&
+        isValidDriver(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            driverId == request.auth.uid &&
+            incoming().verificationStatus == existing().verificationStatus &&
+            incoming().isDemo == existing().isDemo && (
+              (
+                existing().verificationStatus == 'approved' &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'availabilityStatus', 'currentLatitude', 'currentLongitude',
+                  'motorcycleModel', 'motorcycleRegistration', 'licenseNumber', 'updatedAt'
+                ])
+              ) || (
+                existing().verificationStatus != 'approved' &&
+                incoming().availabilityStatus == 'offline' &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'motorcycleModel', 'motorcycleRegistration', 'licenseNumber', 'updatedAt'
+                ])
+              )
+            )
+          )
+        );
+    }
+
+    // Global PKR Pricing & AI Model Configuration
+    match /pricing_settings/{settingId} {
+      allow get: if isValidId(settingId) && settingId == 'default';
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() &&
+        isValidId(settingId) &&
+        settingId == 'default' &&
+        isValidPricingSettings(incoming()) &&
+        incoming().updatedAt == request.time;
+    }
+
+    // Motorcycle Rides & Action-Based Lifecycle
+    match /rides/{rideId} {
+      allow get: if isSignedIn() && isValidId(rideId) && (
+        isAdmin() ||
+        existing().passengerId == request.auth.uid ||
+        existing().driverId == request.auth.uid ||
+        (existing().rideStatus == 'searching_driver' && existing().driverId == null)
+      );
+      allow list: if isSignedIn() && (
+        isAdmin() ||
+        resource.data.passengerId == request.auth.uid ||
+        resource.data.driverId == request.auth.uid ||
+        (resource.data.rideStatus == 'searching_driver' && resource.data.driverId == null)
+      );
+      allow create: if isSignedIn() &&
+        isValidId(rideId) &&
+        isValidRide(incoming()) &&
+        incoming().passengerId == request.auth.uid &&
+        (!('driverId' in incoming()) || incoming().driverId == null) &&
+        incoming().rideStatus == 'searching_driver' &&
+        incoming().paymentStatus == 'unpaid' &&
+        (!('agreedFare' in incoming()) || incoming().agreedFare == null) &&
+        (!('ratingValue' in incoming()) || incoming().ratingValue == null) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isSignedIn() &&
+        isValidId(rideId) &&
+        isValidRide(incoming()) &&
+        incoming().passengerId == existing().passengerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            existing().rideStatus != 'cancelled' && (
+              // Action 1: Passenger cancels before ride is in progress
+              (
+                existing().passengerId == request.auth.uid &&
+                existing().rideStatus in ['requested', 'searching_driver', 'driver_assigned', 'driver_arriving'] &&
+                incoming().rideStatus == 'cancelled' &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['rideStatus', 'cancellationReason', 'updatedAt'])
+              ) ||
+              // Action 2: Approved driver atomically claims searching ride
+              (
+                existing().rideStatus == 'searching_driver' &&
+                (!('driverId' in existing()) || existing().driverId == null) &&
+                incoming().driverId == request.auth.uid &&
+                incoming().rideStatus == 'driver_assigned' &&
+                incoming().agreedFare is number &&
+                incoming().agreedFare > 0 &&
+                exists(/databases/$(database)/documents/drivers/$(request.auth.uid)) &&
+                get(/databases/$(database)/documents/drivers/$(request.auth.uid)).data.verificationStatus == 'approved' &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'driverId', 'driverName', 'driverVehicle', 'driverPlate',
+                  'agreedFare', 'rideStatus', 'driverLatitude', 'driverLongitude', 'updatedAt'
+                ])
+              ) ||
+              // Action 3: Passenger accepts a driver counteroffer or demo driver on searching ride
+              (
+                existing().passengerId == request.auth.uid &&
+                existing().rideStatus == 'searching_driver' &&
+                (!('driverId' in existing()) || existing().driverId == null) &&
+                incoming().driverId is string && isValidId(incoming().driverId) &&
+                incoming().rideStatus == 'driver_assigned' &&
+                incoming().agreedFare is number &&
+                incoming().agreedFare > 0 &&
+                (
+                  incoming().isDemoRide == true || (
+                    exists(/databases/$(database)/documents/drivers/$(incoming().driverId)) &&
+                    get(/databases/$(database)/documents/drivers/$(incoming().driverId)).data.verificationStatus == 'approved'
+                  )
+                ) &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'driverId', 'driverName', 'driverVehicle', 'driverPlate',
+                  'agreedFare', 'rideStatus', 'driverLatitude', 'driverLongitude', 'isDemoRide', 'updatedAt'
+                ])
+              ) ||
+              // Action 4: Assigned driver advances trip state and updates GPS
+              (
+                existing().driverId == request.auth.uid &&
+                existing().rideStatus in ['driver_assigned', 'driver_arriving', 'in_progress'] &&
+                (
+                  (existing().rideStatus == 'driver_assigned' && incoming().rideStatus in ['driver_assigned', 'driver_arriving', 'cancelled']) ||
+                  (existing().rideStatus == 'driver_arriving' && incoming().rideStatus in ['driver_arriving', 'in_progress', 'cancelled']) ||
+                  (existing().rideStatus == 'in_progress' && incoming().rideStatus in ['in_progress', 'completed'])
+                ) &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'rideStatus', 'driverLatitude', 'driverLongitude', 'completedAt', 'cancellationReason', 'updatedAt'
+                ])
+              ) ||
+              // Action 5: Passenger records payment once after completion
+              (
+                existing().passengerId == request.auth.uid &&
+                existing().rideStatus == 'completed' &&
+                existing().paymentStatus != 'paid' &&
+                incoming().rideStatus == 'completed' &&
+                incoming().paymentStatus == 'paid' &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['paymentMethod', 'paymentStatus', 'updatedAt'])
+              ) ||
+              // Action 6: Passenger submits rating once after completion
+              (
+                existing().passengerId == request.auth.uid &&
+                existing().rideStatus == 'completed' &&
+                (!('ratingValue' in existing()) || existing().ratingValue == null) &&
+                incoming().rideStatus == 'completed' &&
+                incoming().ratingValue is number && incoming().ratingValue >= 1 && incoming().ratingValue <= 5 &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['ratingValue', 'ratingReview', 'updatedAt'])
+              )
+            )
+          )
+        );
+
+      // Master Gate Subcollection: Fare Offers under a Ride
+      match /offers/{offerId} {
+        allow get, list: if isSignedIn() && isValidId(rideId) && (
+          isAdmin() ||
+          get(/databases/$(database)/documents/rides/$(rideId)).data.passengerId == request.auth.uid ||
+          get(/databases/$(database)/documents/rides/$(rideId)).data.driverId == request.auth.uid ||
+          get(/databases/$(database)/documents/rides/$(rideId)).data.rideStatus == 'searching_driver'
+        );
+        allow create: if isSignedIn() &&
+          isValidId(rideId) &&
+          isValidId(offerId) &&
+          isValidFareOffer(incoming()) &&
+          incoming().rideId == rideId &&
+          incoming().offerStatus == 'pending' &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/rides/$(rideId)) &&
+          get(/databases/$(database)/documents/rides/$(rideId)).data.rideStatus == 'searching_driver' && (
+            isAdmin() ||
+            (
+              incoming().senderRole == 'passenger' &&
+              incoming().senderId == request.auth.uid &&
+              incoming().isDemoOffer == false &&
+              get(/databases/$(database)/documents/rides/$(rideId)).data.passengerId == request.auth.uid
+            ) ||
+            (
+              incoming().senderRole == 'driver' &&
+              incoming().senderId == request.auth.uid &&
+              incoming().isDemoOffer == false &&
+              exists(/databases/$(database)/documents/drivers/$(request.auth.uid)) &&
+              get(/databases/$(database)/documents/drivers/$(request.auth.uid)).data.verificationStatus == 'approved'
+            ) ||
+            (
+              incoming().senderRole == 'driver' &&
+              incoming().isDemoOffer == true &&
+              get(/databases/$(database)/documents/rides/$(rideId)).data.passengerId == request.auth.uid
+            )
+          );
+        allow update: if isSignedIn() &&
+          isValidId(rideId) &&
+          isValidId(offerId) &&
+          isValidFareOffer(incoming()) &&
+          incoming().rideId == existing().rideId &&
+          incoming().senderId == existing().senderId &&
+          incoming().senderRole == existing().senderRole &&
+          incoming().offeredAmount == existing().offeredAmount &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['offerStatus', 'updatedAt']) && (
+            isAdmin() ||
+            get(/databases/$(database)/documents/rides/$(rideId)).data.passengerId == request.auth.uid ||
+            existing().senderId == request.auth.uid
+          );
+      }
+    }
+
+    // Payments Collection
+    match /payments/{paymentId} {
+      allow get, list: if isSignedIn() && (
+        isAdmin() ||
+        resource.data.passengerId == request.auth.uid ||
+        resource.data.driverId == request.auth.uid
+      );
+      allow create: if isSignedIn() &&
+        isValidId(paymentId) &&
+        isValidPayment(incoming()) &&
+        incoming().passengerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        exists(/databases/$(database)/documents/rides/$(incoming().rideId)) &&
+        get(/databases/$(database)/documents/rides/$(incoming().rideId)).data.passengerId == request.auth.uid &&
+        get(/databases/$(database)/documents/rides/$(incoming().rideId)).data.rideStatus == 'completed';
+    }
+
+    // Ratings Collection (keyed by rideId)
+    match /ratings/{ratingId} {
+      allow get: if isSignedIn() && isValidId(ratingId);
+      allow list: if isSignedIn() && (
+        isAdmin() ||
+        resource.data.passengerId == request.auth.uid ||
+        resource.data.driverId == request.auth.uid
+      );
+      allow create: if isSignedIn() &&
+        isValidId(ratingId) &&
+        isValidRating(incoming()) &&
+        ratingId == incoming().rideId &&
+        incoming().passengerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        exists(/databases/$(database)/documents/rides/$(incoming().rideId)) &&
+        get(/databases/$(database)/documents/rides/$(incoming().rideId)).data.passengerId == request.auth.uid &&
+        get(/databases/$(database)/documents/rides/$(incoming().rideId)).data.rideStatus == 'completed';
+    }
+
+    // Notifications Collection
+    match /notifications/{notificationId} {
+      allow get, list: if isSignedIn() && (
+        isAdmin() ||
+        resource.data.userId == request.auth.uid
+      );
+      allow create: if isSignedIn() &&
+        isValidId(notificationId) &&
+        isValidNotification(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            incoming().senderId == request.auth.uid &&
+            incoming().isRead == false && (
+              incoming().userId == request.auth.uid ||
+              (incoming().rideId is string && incoming().rideId.size() > 0 && exists(/databases/$(database)/documents/rides/$(incoming().rideId)))
+            )
+          )
+        );
+      allow update: if isSignedIn() &&
+        isValidId(notificationId) &&
+        isValidNotification(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().senderId == existing().senderId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            existing().userId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['isRead', 'updatedAt'])
+          )
+        );
+    }
+
+    // Public Contact Inquiries (admin read-only)
+    match /contact_messages/{messageId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidId(messageId) &&
+        isValidContactMessage(incoming()) &&
+        incoming().createdAt == request.time;
+    }
+  }
+}

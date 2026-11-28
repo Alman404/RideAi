@@ -1,0 +1,6 @@
+{
+  "name": "Ride AI",
+  "description": "AI-powered motorcycle ride-hailing platform for Pakistan with Gemini fare recommendations, real-time passenger-driver fare negotiation, and Google Maps route tracking.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
